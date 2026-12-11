@@ -753,6 +753,11 @@ svg.dn{width:128px;height:128px;flex:none}
 .lfix p{margin:0;font-size:13.5px;line-height:1.45;color:var(--fg)}.lfix .lsm{margin-top:8px;font-size:12.5px;color:var(--muted)}
 .lfix .btn{width:100%;margin-top:10px;padding:12px;border-radius:14px;min-height:44px;background:transparent;border:2px solid var(--brand);color:var(--brand);font:700 14px var(--font);cursor:pointer}
 .lfix .btn:disabled{opacity:.55;cursor:default}
+.dhg{display:grid;grid-template-columns:1fr 1fr;gap:10px}@media(max-width:560px){.dhg{grid-template-columns:1fr}}
+.dhsum{margin:10px 0;padding:10px 12px;border-radius:12px;background:var(--surface2);border:1px solid var(--line);font-size:14px;line-height:1.5}
+.dhnote{font-size:13px;color:var(--muted);margin:8px 0 0;line-height:1.5}
+.dhok{padding:10px 12px;border-radius:12px;background:color-mix(in srgb,var(--ok) 14%,transparent);border:1px solid color-mix(in srgb,var(--ok) 50%,transparent);font-weight:600;font-size:14px;margin-bottom:12px}
+.ops .btn:disabled{opacity:.5;cursor:default}
 .pwm{position:fixed;inset:0;z-index:90;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(15,25,20,.5);backdrop-filter:blur(3px)}
 .pwm[hidden]{display:none}
 .pwm form{width:100%;max-width:400px;max-height:calc(100vh - 32px);overflow:auto;background:var(--surface);border:1px solid var(--line);border-radius:22px;box-shadow:var(--shadow2);padding:22px}
@@ -898,6 +903,8 @@ else if(window.SW_FB&&window.SW_FB.projectId){
       watch:function(cb,err){
         var q=S.query(S.collection(db,'orders'),S.orderBy('createdAt','desc'),S.limit(1500));
         return S.onSnapshot(q,function(s){cb(s.docs.map(norm),s.metadata.fromCache)},err)},
+      archiveDocs:function(col,ids,patch){var jobs=[],i;for(i=0;i<ids.length;i+=400){(function(part){var b=S.writeBatch(db);part.forEach(function(id){b.update(S.doc(db,col,id),Object.assign({},patch,{updatedAt:S.serverTimestamp()}))});jobs.push(b.commit())})(ids.slice(i,i+400))}return Promise.all(jobs)},
+      deleteDocs:function(col,ids){var jobs=[],i;for(i=0;i<ids.length;i+=400){(function(part){var b=S.writeBatch(db);part.forEach(function(id){b.delete(S.doc(db,col,id))});jobs.push(b.commit())})(ids.slice(i,i+400))}return Promise.all(jobs)},
       setStatus:function(id,st){var u={status:st,updatedAt:S.serverTimestamp()};u['t_'+st]=Date.now();return S.updateDoc(S.doc(db,'orders',id),u)},
       watchMsgs:function(cb,err){var q=S.query(S.collection(db,'messages'),S.orderBy('createdAt','desc'),S.limit(100));
         return S.onSnapshot(q,function(s){cb(s.docs.map(norm))},err)},
@@ -1012,7 +1019,7 @@ else if(window.SW_FB&&window.SW_FB.projectId){
 <script>
 (function(){
 var $=function(s){return document.querySelector(s)};
-var prepOpen=false,orders=[],msgs=[],view='live',mcol='todo',q='',unsub=null,munsub=null,seen=null,mseen=null,soundOn=true,ac=null,armed={},flashIds={},lastBeep=0,wl=null;
+var prepOpen=false,orders=[],allOrders=[],allMsgs=[],msgs=[],view='live',mcol='todo',q='',unsub=null,munsub=null,seen=null,mseen=null,soundOn=true,ac=null,armed={},flashIds={},lastBeep=0,wl=null;
 var COLS={todo:['payment_check','new'],cooking:['cooking'],ready:['ready']};
 var COLN={todo:'🆕 New orders',cooking:'👩‍🍳 Preparing',ready:'🔔 Ready for pickup'};
 var DONE=['collected','payment_failed','cancelled'];
@@ -1107,7 +1114,7 @@ function csv(){
 /* ===== OPS: sales, stock, wastage, staff (owner only) ===== */
 var OPS={d:{inventory:[],wastage:[],staff:[],staffDocs:[],config:[],menuPhotos:[]},subs:[],panel:null,sel:null,confirm:null,force:false,showId:{},busyUp:false,msg:''};
 var OCOLS=['inventory','wastage','staff','staffDocs','config','menuPhotos'];
-function isOps(v){return v==='cancel'||v==='menu'||v==='shop'||v==='sales'||v==='stock'||v==='waste'||v==='staff'}
+function isOps(v){return v==='cancel'||v==='menu'||v==='shop'||v==='sales'||v==='stock'||v==='waste'||v==='staff'||v==='data'}
 OPS.start=function(){
   if(!KB.watchCol||OPS.subs.length)return;
   OCOLS.forEach(function(c){OPS.subs.push(KB.watchCol(c,function(l){OPS.d[c]=l;if(c==='config')mPriceSync();if(isOps(view)||c==='config')render()},function(){OPS.msg='Could not load '+c+'. Check the security rules and your internet.';if(isOps(view))render()}))});
@@ -1205,6 +1212,84 @@ function staffBook(){var l=OPS.d.staff.slice().sort(byName),p=0;l.forEach(functi
 
 function osave(col,id,data){OPS.msg='';return KB.saveDoc(col,id,data).catch(function(e){OPS.msg='Could not save. Check your internet connection and try again.';OPS.repaint();throw e})}
 
+/* ---------- DATA AND HISTORY: backup, clear test orders (hide, never lose), restore ---------- */
+var DH={day:'',why:'Test orders',conf:'',delConf:'',backed:false,delOpen:false,showArch:false,busy:false,ok:'',err:''};
+function dhArch(o){return o.archived===true}
+function dhPick(){var d=DH.day||dayAgo(0);return orders.filter(function(o){return istDay(ms(o))<=d})}
+function dhPickM(){var d=DH.day||dayAgo(0);return msgs.filter(function(m){return istDay(ms(m))<=d})}
+function dhLines(o){return (o.lines||[]).map(function(l){return l.q+' x '+l.n}).join(', ')}
+function dhBook(){
+  var a=allOrders.slice().sort(function(x,y){return ms(x)-ms(y)}),tot=0;
+  var rows=a.map(function(o){if(!dhArch(o)&&sold(o))tot+=+o.tot||0;return [o.code,istDay(ms(o)),istTime(ms(o)),o.name,String(o.phone||''),o.pay==='upi'?'UPI':'Counter',STAT[o.status]||o.status,dhLines(o),+o.tot||0,dhArch(o)?'Cleared':'In reports',o.archivedAt?istDay(o.archivedAt):'',o.archivedReason||'']});
+  var m=allMsgs.slice().sort(function(x,y){return ms(x)-ms(y)}).map(function(x){return [istDay(ms(x)),istTime(ms(x)),x.name||'',String(x.phone||''),x.topic||'',x.message||'',x.status==='done'?'Done':'New',dhArch(x)?'Cleared':'Shown']});
+  return [{n:'All orders',h:['Code','Day','Time','Name','Phone','Pay','Status','Items','Total (₹)','In reports?','Cleared on','Reason'],w:[12,12,10,22,14,10,16,40,12,12,12,16],t:['s','s','s','s','s','s','s','s','r','s','s','s'],rows:rows,foot:['Sales in reports (cooking, ready or collected)','','','','','','','',tot,'','','']},
+    {n:'Messages',h:['Day','Time','Name','Phone','Topic','Message','Status','Shown?'],w:[12,10,22,14,24,50,10,10],t:['s','s','s','s','s','s','s','s'],rows:m}]}
+function dhBatches(){
+  var bm={};allOrders.filter(dhArch).forEach(function(o){var k=o.archivedBatch||'older';var b=bm[k]=bm[k]||{k:k,n:0,t:0,at:o.archivedAt||0,why:o.archivedReason||'',by:o.archivedBy||''};b.n++;if(sold(o))b.t+=+o.tot||0});
+  return Object.keys(bm).map(function(k){var b=bm[k];b.m=allMsgs.filter(function(x){return dhArch(x)&&(x.archivedBatch||'older')===k}).length;return b}).sort(function(a,b){return b.at-a.at})}
+function vData(){
+  var live=orders,arch=allOrders.filter(dhArch),pick=dhPick(),pm=dhPickM(),act=pick.filter(active).length,ps=pick.filter(sold),bl=dhBatches();
+  var first=live.length?istDay(Math.min.apply(null,live.map(ms))):'',day=DH.day||dayAgo(0);
+  var h='<div class="ops">'+opsHead('Data and history','Every order is kept safely. Clearing test orders only hides them from all reports. Nothing is lost, and you can bring them back.');
+  if(DH.ok)h+='<div class="dhok">'+esc(DH.ok)+'</div>';
+  if(DH.err)h+='<div class="warnbox" style="margin-bottom:12px">'+esc(DH.err)+'</div>';
+  h+='<div class="kpis">'+kpi('Orders kept',live.length,inr(sumT(live.filter(sold)))+' sales')+kpi('Cleared (hidden)',arch.length,arch.length?inr(sumT(arch.filter(sold)))+' hidden from reports':'none yet')+kpi('First order in reports',first?dmy(first).replace(/ \d{4}$/,''):'-',first?'':'no orders yet')+kpi('Messages cleared',allMsgs.filter(dhArch).length,'')+'</div>';
+  if(allOrders.length>=1200)h+='<div class="warnbox" style="margin-bottom:12px">The app loads the newest 1500 orders. You have '+allOrders.length+'. Download a backup, then delete the cleared orders for good (below), so reports stay complete.</div>';
+  h+='<div class="obox"><h3>1. Keep a copy (backup)</h3><p class="hint">An Excel file with every order and message, including cleared ones. Keep it on your phone or computer, or email it to yourself. Do this before you clear or delete anything.</p><div class="acts"><button type="button" class="btn ok fill" data-o="dhBackup">Download full backup (Excel)</button></div>'+(DH.backed?'<p class="dhnote">Backup downloaded in this session.</p>':'')+'</div>';
+  h+='<div class="obox"><h3>2. Clear test orders</h3><p class="hint">Use this once, before the real opening, to remove your test orders from Sales, Report and every list. They are hidden, not deleted.</p>'+
+    '<div class="dhg">'+fld('dh_day','Clear orders placed up to and including (India date)',day,'date','max="'+dayAgo(0)+'"')+sel('dh_why','Reason',['Test orders','Other'],DH.why)+'</div>'+
+    '<div class="dhsum"><b>'+pick.length+'</b> order'+(pick.length===1?'':'s')+' ('+inr(sumT(ps))+' of sales) and <b>'+pm.length+'</b> message'+(pm.length===1?'':'s')+' will be cleared.'+(pick.length?' Check the list below. If any is a real customer, change the date or do not clear.':'')+'</div>';
+  if(pick.length){var shown=pick.slice().sort(function(a,b){return ms(b)-ms(a)}).slice(0,12);
+    h+='<div class="tw"><table class="tbl"><thead><tr><th>Order</th><th>Name</th><th>When</th><th>Status</th><th>Total</th></tr></thead><tbody>'+shown.map(function(o){return '<tr><td>'+esc(o.code)+'</td><td>'+esc(o.name)+'</td><td>'+dmy(istDay(ms(o))).replace(/ \d{4}$/,'')+' '+istTime(ms(o))+'</td><td>'+esc(STAT[o.status]||o.status)+'</td><td>'+inr(o.tot)+'</td></tr>'}).join('')+'</tbody></table></div>'+(pick.length>shown.length?'<p class="dhnote">and '+(pick.length-shown.length)+' older ones.</p>':'')}
+  if(act)h+='<div class="warnbox" style="margin-top:10px">'+act+' of these orders are still being made. Finish or cancel them first, then clear.</div>';
+  var okc=pick.length+pm.length>0&&!act&&String(DH.conf).trim().toLowerCase()==='clear';
+  h+='<div class="dhg" style="margin-top:10px">'+fld('dh_conf','Type CLEAR to confirm',DH.conf,'text','maxlength="10" autocapitalize="characters" spellcheck="false"')+'<div style="display:flex;align-items:flex-end"><button type="button" class="btn bad fill" id="dh_go" data-o="dhClear" style="width:100%"'+(okc?'':' disabled')+'>Clear '+pick.length+' order'+(pick.length===1?'':'s')+'</button></div></div></div>';
+  h+='<div class="obox"><h3>3. Cleared data</h3>';
+  if(!bl.length)h+='<p class="hint">Nothing has been cleared yet.</p>';
+  else{h+='<table class="tbl"><thead><tr><th>Cleared on</th><th>Orders</th><th>Sales</th><th>Reason</th><th></th></tr></thead><tbody>'+bl.map(function(b){return '<tr><td>'+(b.at?dmy(istDay(b.at)).replace(/ \d{4}$/,'')+' '+istTime(b.at):'Earlier')+'</td><td>'+b.n+(b.m?' + '+b.m+' msg':'')+'</td><td>'+inr(b.t)+'</td><td>'+esc(b.why||'')+'</td><td><button type="button" class="btn sm quick" data-o="dhRestore" data-id="'+esc(b.k)+'">Bring back</button></td></tr>'}).join('')+'</tbody></table>';
+    h+='<div class="acts" style="margin-top:12px"><button type="button" class="btn sm" data-o="dhDelOpen">'+(DH.delOpen?'Close':'Delete cleared orders for good...')+'</button></div>';
+    if(DH.delOpen){var canDel=DH.backed&&String(DH.delConf).trim().toLowerCase()==='delete';
+      h+='<div class="dhsum" style="margin-top:10px">This permanently removes <b>'+arch.length+'</b> cleared order'+(arch.length===1?'':'s')+' from the database. It cannot be undone. '+(DH.backed?'Your backup was downloaded in this session.':'Download the backup (step 1) first. This button stays off until you do.')+'</div>'+
+       '<div class="dhg">'+fld('dh_delconf','Type DELETE to confirm',DH.delConf,'text','maxlength="10" autocapitalize="characters" spellcheck="false"')+'<div style="display:flex;align-items:flex-end"><button type="button" class="btn bad fill" id="dh_del" data-o="dhDel" style="width:100%"'+(canDel?'':' disabled')+'>Delete '+arch.length+' for good</button></div></div>'}}
+  h+='</div><div class="obox"><h3>How your data is kept</h3><p class="hint" style="margin:0">Each order is saved once and never edited after it is finished. Reports are worked out from the saved orders, so they always match. Cleared orders stay saved but are left out of every screen. Messages work the same way.</p></div></div>';
+  return h}
+function dhDone(msg,err){DH.busy=false;DH.ok=err?'':msg;DH.err=err||'';DH.conf='';DH.delConf='';OPS.dirty=false;OPS.repaint()}
+function DH_act(a,el){
+  switch(a){
+   case 'dhBackup':try{oxlsx('swastha-full-backup-'+dayAgo(0)+'.xlsx',dhBook());DH.backed=true;DH.ok='Backup downloaded. Keep the file somewhere safe.';DH.err=''}catch(e){DH.err='Could not make the backup file. Try again.'}return 'r';
+   case 'dhClear':{
+     if(DH.busy)return true;var pick=dhPick(),pm=dhPickM();
+     if(!(String(DH.conf).trim().toLowerCase()==='clear')||(!pick.length&&!pm.length)||pick.some(active))return 'r';
+     DH.busy=true;DH.ok='';DH.err='';var bid='b'+Date.now(),patch={archived:true,archivedAt:Date.now(),archivedBy:(KB.email&&KB.email())||'',archivedReason:DH.why||'Test orders',archivedBatch:bid},n=pick.length,m=pm.length;
+     el.disabled=true;
+     Promise.all([pick.length?KB.archiveDocs('orders',pick.map(function(o){return o._id}),patch):0,pm.length?KB.archiveDocs('messages',pm.map(function(x){return x._id}),patch):0]).then(function(){
+       dhDone('Done. '+n+' order'+(n===1?'':'s')+(m?' and '+m+' message'+(m===1?'':'s'):'')+' cleared. Sales and reports now start fresh. You can bring them back below.')
+     }).catch(function(e){dhDone('','Could not clear. Check your internet and try again. Nothing was lost.')});
+     return true}
+   case 'dhRestore':{
+     var id=el.getAttribute('data-id'),oi=allOrders.filter(function(o){return dhArch(o)&&(o.archivedBatch||'older')===id}).map(function(o){return o._id}),mi=allMsgs.filter(function(x){return dhArch(x)&&(x.archivedBatch||'older')===id}).map(function(x){return x._id});
+     el.disabled=true;
+     Promise.all([oi.length?KB.archiveDocs('orders',oi,{archived:false,restoredAt:Date.now()}):0,mi.length?KB.archiveDocs('messages',mi,{archived:false,restoredAt:Date.now()}):0]).then(function(){dhDone(oi.length+' order'+(oi.length===1?'':'s')+' brought back into your reports.')}).catch(function(){dhDone('','Could not bring them back. Check your internet and try again.')});
+     return true}
+   case 'dhDelOpen':DH.delOpen=!DH.delOpen;DH.delConf='';return 'r';
+   case 'dhDel':{
+     if(DH.busy||!DH.backed||String(DH.delConf).trim().toLowerCase()!=='delete')return 'r';
+     var ids=allOrders.filter(dhArch).map(function(o){return o._id});if(!ids.length)return 'r';
+     DH.busy=true;el.disabled=true;
+     KB.deleteDocs('orders',ids).then(function(){DH.delOpen=false;dhDone(ids.length+' cleared order'+(ids.length===1?'':'s')+' deleted for good.')}).catch(function(){dhDone('','Could not delete. Nothing was removed. Check your internet and try again.')});
+     return true}
+  }
+  return false}
+document.addEventListener('input',function(e){
+  var t=e.target;if(!t||!t.id)return;
+  if(t.id==='dh_conf'){DH.conf=t.value;OPS.dirty=true;var b=$('#dh_go');if(b){var p=dhPick(),pm=dhPickM();b.disabled=!((p.length+pm.length>0)&&!p.some(active)&&String(t.value).trim().toLowerCase()==='clear')}}
+  else if(t.id==='dh_delconf'){DH.delConf=t.value;OPS.dirty=true;var d=$('#dh_del');if(d)d.disabled=!(DH.backed&&String(t.value).trim().toLowerCase()==='delete')}
+});
+document.addEventListener('change',function(e){
+  var t=e.target;if(!t||!t.id)return;
+  if(t.id==='dh_day'){DH.day=t.value||'';DH.conf='';DH.ok='';DH.err='';OPS.repaint()}
+  else if(t.id==='dh_why'){DH.why=t.value}
+});
 /* ---------- SALES ---------- */
 function vSales(){
   var days=[],i;for(i=6;i>=0;i--)days.push(dayAgo(i));
@@ -1434,7 +1519,7 @@ OPS.sAct=function(a){
 };
 
 /* ---------- actions ---------- */
-OPS.views={cancel:vCancelV6,shop:vShop,menu:vMenu,sales:vSalesV6,stock:vStockV6,waste:vWaste,staff:vStaff};
+OPS.views={cancel:vCancelV6,shop:vShop,menu:vMenu,sales:vSalesV6,stock:vStockV6,waste:vWaste,staff:vStaff,data:vData};
 OPS.act=function(a,el){
   var rr=OPS.mAct(a,el)||OPS.sAct(a,el);if(rr){if(rr==='r')OPS.repaint();return}
   var id=el.getAttribute('data-id');
@@ -1528,9 +1613,9 @@ var IC={
 };
 function ic(n,c){return '<svg class="ic'+(c?' '+c:'')+'" viewBox="0 0 24 24" aria-hidden="true">'+(IC[n]||'')+'</svg>'}
 var COLS_S={todo:'🆕 New',cooking:'👩‍🍳 Preparing',ready:'🔔 Ready'};
-var NI={live:['Orders','bag'],done:['Done today','check'],msgs:['Messages','chat'],cancel:['Cancelled','ban'],sales:['Sales','chart'],report:['Report','doc'],menu:['Menu','menu'],shop:['Shop','store'],stock:['Stock','box'],waste:['Wastage','leaf'],staff:['Staff','users']};
+var NI={live:['Orders','bag'],done:['Done today','check'],msgs:['Messages','chat'],cancel:['Cancelled','ban'],sales:['Sales','chart'],report:['Report','doc'],menu:['Menu','menu'],shop:['Shop','store'],stock:['Stock','box'],waste:['Wastage','leaf'],staff:['Staff','users'],data:['Data','doc']};
 var flt='all',accArm=false,owedOpen=null;
-var K14E={live:'🍽️',done:'✅',msgs:'💬',cancel:'🚫',sales:'📈',report:'🧾',menu:'📋',shop:'🏪',stock:'📦',waste:'♻️',staff:'👥'},K14T={flame:'🔥',bag:'🍽️',rupee:'💰',wallet:'💵',qr:'📲',alert:'⏳',timer:'⏱️'};
+var K14E={live:'🍽️',done:'✅',msgs:'💬',cancel:'🚫',sales:'📈',report:'🧾',menu:'📋',shop:'🏪',stock:'📦',waste:'♻️',staff:'👥',data:'🗂️'},K14T={flame:'🔥',bag:'🍽️',rupee:'💰',wallet:'💵',qr:'📲',alert:'⏳',timer:'⏱️'};
 function k14e(m,k,fb){var e=m[k];return e?'<span class="k14e" aria-hidden="true">'+e+'</span>':ic(fb)}
 function navPaint(nav,mnew){
   var have={};nav.forEach(function(n){have[n[0]]=1});
@@ -1538,11 +1623,11 @@ function navPaint(nav,mnew){
   var thm='<button type="button" class="chip thm" data-thm="1">'+ic('moon')+'<span class="lb">Dark mode</span><span class="tk"></span></button>';
   var pwc='<button type="button" class="chip pwc" data-pw="1">'+ic('lock')+'<span class="lb">Password</span></button>';
   var out='<button type="button" class="chip out" data-out="1">'+ic('out')+'<span class="lb">Sign out</span></button>';
-  var secOn=['cancel','report','menu','shop','stock','waste','staff'].indexOf(view)>-1;
+  var secOn=['cancel','report','menu','shop','stock','waste','staff','data'].indexOf(view)>-1;
   $('#nav').innerHTML='<div class="sbrand"><svg viewBox="40 24 300 290" aria-hidden="true"><use href="#swEmblem"/></svg><div class="bt"><b>SWASTHA</b><small>Kitchen</small></div></div>'+
    '<div class="ngrp">Orders</div>'+b('live')+b('done')+b('cancel','dsk')+b('msgs')+
    '<div class="ngrp">Insights</div>'+b('sales')+
-   '<div class="secw">'+b('cancel','mob')+b('report')+(have.menu?'<div class="ngrp">Manage</div>':'')+b('menu')+b('shop')+b('stock')+b('waste')+b('staff')+thm+pwc+out+'</div>'+
+   '<div class="secw">'+b('cancel','mob')+b('report')+(have.menu?'<div class="ngrp">Manage</div>':'')+b('menu')+b('shop')+b('stock')+b('waste')+b('staff')+b('data')+thm+pwc+out+'</div>'+
    '<button type="button" class="chip more-b'+(secOn?' on':'')+'" data-more="1">'+ic('more')+'<span class="lb">More</span></button>'+
    '<div class="sfoot">'+thm+pwc+out+'</div>';
 }
@@ -2432,6 +2517,7 @@ var KC_actV=function(a,el){
 };
 document.addEventListener('input',function(e){if(e.target.id==='kcq'){KC.q=e.target.value;OPS.dirty=false;var pos=e.target.selectionStart;OPS.repaint();var n=document.getElementById('kcq');if(n){n.focus();try{n.setSelectionRange(pos,pos)}catch(x){}}}});
 OPS.sAct=(function(old){return function(a,el){return (el&&KC_actV(a,el))||old(a,el)}})(OPS.sAct);
+OPS.sAct=(function(old){return function(a,el){return (el&&DH_act(a,el))||old(a,el)}})(OPS.sAct);
 
 
 /* ---------- render ---------- */
@@ -2446,7 +2532,7 @@ function render(){
   var mnew=msgs.filter(function(m){return m.status!=='done'}).length;
   var nav=[['live','Live']].concat([['done','Done today'],['cancel','Cancelled'],['report','Report']]);
   if(KB.watchMsgs)nav.push(['msgs','Messages']);
-  if(KB.watchCol)nav.push(['menu','Menu'],['shop','Shop'],['sales','Sales'],['stock','Stock'],['waste','Wastage'],['staff','Staff']);
+  if(KB.watchCol)nav.push(['menu','Menu'],['shop','Shop'],['sales','Sales'],['stock','Stock'],['waste','Wastage'],['staff','Staff'],['data','Data']);
   navPaint(nav,mnew);
   var h='';
   if(view==='live'){
@@ -2477,7 +2563,7 @@ if('tot' in o)o.tot=num(o.tot);if('later' in o)o.later=o.later===true;if('pay' i
 if('readyAtMs' in o)o.readyAtMs=ts(o.readyAtMs);if('clientAt' in o)o.clientAt=ts(o.clientAt);
 var L=Array.isArray(o.lines)?o.lines:[];o.lines=L.filter(function(l){return l&&typeof l==='object'&&!Array.isArray(l)}).slice(0,40).map(function(l){var q=num(l.q);return {n:t(l.n,120),q:q<0?0:Math.min(q,999),a:num(l.a)}})}catch(e){o.lines=[]}return o}
 function onOrders(list,fromCache){
-  list=(list||[]).map(kSan);
+  list=(list||[]).map(kSan);allOrders=list;list=list.filter(function(o){return o.archived!==true});
   var first=seen===null;if(first)seen={};
   var fresh=false;
   list.forEach(function(o){if(!seen[o._id]){seen[o._id]=1;if(!first&&(o.status==='new'||o.status==='payment_check')){fresh=true;flashIds[o._id]=1;setTimeout(function(id){delete flashIds[id]}.bind(null,o._id),6000)}}});
@@ -2488,7 +2574,7 @@ function onOrders(list,fromCache){
 }
 function start(){
   if(unsub)return;seen=null;
-  if(KB.watchMsgs&&!munsub){mseen=null;munsub=KB.watchMsgs(function(l){var first=mseen===null,fresh=false;if(first)mseen={};l.forEach(function(m){if(!mseen[m._id]){mseen[m._id]=1;if(!first&&m.status!=='done')fresh=true}});msgs=l;render();if(fresh)beep()},function(e){console.warn(e)})}
+  if(KB.watchMsgs&&!munsub){mseen=null;munsub=KB.watchMsgs(function(l){allMsgs=l;l=l.filter(function(m){return m.archived!==true});var first=mseen===null,fresh=false;if(first)mseen={};l.forEach(function(m){if(!mseen[m._id]){mseen[m._id]=1;if(!first&&m.status!=='done')fresh=true}});msgs=l;render();if(fresh)beep()},function(e){console.warn(e)})}
   unsub=KB.watch(onOrders,function(e){
     var m=e&&e.code==='permission-denied'?'This login is not allowed to view orders. Sign in with the kitchen account.':'Could not load orders. Check your internet.';
     $('#berr').hidden=false;$('#berr').textContent=m;$('#dot').className='dot';$('#connT').textContent='Not connected';
@@ -2499,7 +2585,7 @@ function keepAwake(){try{if(navigator.wakeLock&&!wl)navigator.wakeLock.request('
 document.addEventListener('visibilitychange',function(){if(!document.hidden&&unsub)keepAwake()});
 function show(user){
   $('#login').hidden=!!user;$('#board').hidden=!user;$('#out').hidden=!user;if(!user&&$('#pwm'))$('#pwm').hidden=true;$('#snd').hidden=!user;$('#tvb').hidden=!user;$('#conn').hidden=!user;
-  if(user){start();if(window.OPS)OPS.start()}else{if(window.OPS)OPS.stop();if(unsub){try{unsub()}catch(e){}unsub=null}if(munsub){try{munsub()}catch(e){}munsub=null}orders=[];msgs=[]}
+  if(user){start();if(window.OPS)OPS.start()}else{if(window.OPS)OPS.stop();if(unsub){try{unsub()}catch(e){}unsub=null}if(munsub){try{munsub()}catch(e){}munsub=null}orders=[];allOrders=[];allMsgs=[];msgs=[]}
 }
 function toast(html,fn){var t=$('#toast');t.innerHTML=html;t.hidden=false;t._fn=fn;clearTimeout(t._t);t._t=setTimeout(function(){t.hidden=true},9000)}
 function err(m){$('#berr').hidden=false;$('#berr').textContent=m;clearTimeout(err._t);err._t=setTimeout(function(){$('#berr').hidden=true},8000)}
