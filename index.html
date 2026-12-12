@@ -1112,14 +1112,14 @@ function csv(){
   oxlsx('swastha-orders-'+istDay(Date.now())+'.xlsx',[{n:'Orders today',h:rows[0],w:[12,11,22,14,10,22,16,38,12],t:['s','s','s','s','s','s','s','s','r'],rows:body,foot:['Total','','','','','','','',tot]}]);
 }
 /* ===== OPS: sales, stock, wastage, staff (owner only) ===== */
-var OPS={d:{inventory:[],wastage:[],staff:[],staffDocs:[],config:[],menuPhotos:[]},subs:[],panel:null,sel:null,confirm:null,force:false,showId:{},busyUp:false,msg:''};
-var OCOLS=['inventory','wastage','staff','staffDocs','config','menuPhotos'];
+var OPS={d:{inventory:[],wastage:[],staff:[],staffDocs:[],config:[],menuPhotos:[],daily:[]},subs:[],panel:null,sel:null,confirm:null,force:false,showId:{},busyUp:false,msg:''};
+var OCOLS=['inventory','wastage','staff','staffDocs','config','menuPhotos','daily'];
 function isOps(v){return v==='cancel'||v==='menu'||v==='shop'||v==='sales'||v==='stock'||v==='waste'||v==='staff'||v==='data'}
 OPS.start=function(){
   if(!KB.watchCol||OPS.subs.length)return;
-  OCOLS.forEach(function(c){OPS.subs.push(KB.watchCol(c,function(l){OPS.d[c]=l;if(c==='config')mPriceSync();if(isOps(view)||c==='config')render()},function(){OPS.msg='Could not load '+c+'. Check the security rules and your internet.';if(isOps(view))render()}))});
+  OCOLS.forEach(function(c){OPS.subs.push(KB.watchCol(c,function(l){OPS.d[c]=l;if(c==='daily'){DY={};l.forEach(function(x){DY[x._id||x.day]=x});dySt.loaded=true;dySt.fail=0;try{dySync()}catch(e){}}if(c==='config')mPriceSync();if(isOps(view)||c==='config')render()},function(e){if(c==='daily'){console.warn('daily summaries not available',e&&e.code);dySt.loaded=false;return}OPS.msg='Could not load '+c+'. Check the security rules and your internet.';if(isOps(view))render()}))});
 };
-OPS.stop=function(){OPS.subs.forEach(function(u){try{u()}catch(e){}});OPS.subs=[];OPS.d={inventory:[],wastage:[],staff:[],staffDocs:[],config:[],menuPhotos:[]};OPS.panel=null;OPS.sel=null};
+OPS.stop=function(){OPS.subs.forEach(function(u){try{u()}catch(e){}});OPS.subs=[];OPS.d={inventory:[],wastage:[],staff:[],staffDocs:[],config:[],menuPhotos:[],daily:[]};OPS.panel=null;OPS.sel=null;DY={};dySt.loaded=false};
 OPS.repaint=function(){OPS.dirty=false;OPS.force=true;try{render()}finally{OPS.force=false}};
 function inr(n){return '₹'+Math.round(n||0).toLocaleString('en-IN')}
 function num(v){var n=parseFloat(v);return isFinite(n)?n:0}
@@ -1127,7 +1127,39 @@ function dayAgo(i){return istDay(Date.now()-i*864e5)}
 function wd(day){return new Intl.DateTimeFormat('en-IN',{weekday:'short',timeZone:'Asia/Kolkata'}).format(new Date(day+'T12:00:00+05:30'))}
 function dmy(day){return new Intl.DateTimeFormat('en-IN',{day:'numeric',month:'short',year:'numeric',timeZone:'Asia/Kolkata'}).format(new Date(day+'T12:00:00+05:30'))}
 function sold(o){return ['cooking','ready','collected'].indexOf(o.status)>-1}
-function ordersOn(day){return orders.filter(function(o){return sold(o)&&istDay(ms(o))===day})}
+function ordersOn(day){var raw=orders.filter(function(o){return sold(o)&&istDay(ms(o))===day});return DY[day]?dyPick(day,raw):raw}
+/* ---------- DAILY SUMMARIES: one small record per finished day, kept forever ---------- */
+var DY={},dySt={loaded:false,busy:false,last:0,fail:0,saved:0};
+function dyWin(){var a=allOrders;if(dyWin.a===a&&dyWin.r)return dyWin.r;var mn=Infinity,ad={};a.forEach(function(o){var t=ms(o);if(t<mn)mn=t;if(o.archived===true)ad[istDay(t)]=1});dyWin.a=a;dyWin.r={all:a.length<1500,min:isFinite(mn)?istDay(mn):'',arch:ad};return dyWin.r}
+function dyComplete(day){var w=dyWin();return w.all||(!!w.min&&day>w.min)}
+function dyList(s){return (s.o||[]).map(function(r,i){return {_id:'h'+s.day+'_'+i,code:'-',name:'Saved summary',phone:'',status:'collected',tot:+r.a||0,pay:r.u?'upi':'cod',createdAt:+r.t||0,lines:(r.l||[]).map(function(l){return {n:String(l.n),q:+l.q||0,a:+l.a||0}}),_hist:true}})}
+function dyPick(day,raw){var s=DY[day];if(!s||!s.o||day>=dayAgo(0))return raw;var w=dyWin();
+  if(dyComplete(day)){if(raw.length||w.arch[day])return raw;return s._l||(s._l=dyList(s))}
+  return raw.length>=(+s.n||0)?raw:(s._l||(s._l=dyList(s)))}
+function dyIxAll(){var m={};orders.forEach(function(o){if(!sold(o))return;var d=istDay(ms(o));(m[d]||(m[d]=[])).push(o)});Object.keys(DY).forEach(function(d){m[d]=dyPick(d,m[d]||[])});return m}
+function dyBuild(day){
+  var l=orders.filter(function(o){return sold(o)&&istDay(ms(o))===day});if(!l.length)return null;
+  l.sort(function(a,b){return ms(a)-ms(b)});
+  var t=0,u=0,ua=0,q=0,sm=0,rows=l.map(function(o){var a=+o.tot||0,ls=(o.lines||[]).map(function(x){var n=+x.q||0;q+=n;return {n:String(x.n).slice(0,80),q:n,a:+x.a||0}});t+=a;if(o.pay==='upi'){u++;ua+=a}sm+=ms(o)%100000;return {t:ms(o),a:a,u:o.pay==='upi'?1:0,l:ls}});
+  var cn=0,ct=0;orders.forEach(function(o){if(istDay(ms(o))===day&&(o.status==='cancelled'||o.status==='payment_failed')){cn++;ct+=+o.tot||0}});
+  return {day:day,v:1,n:rows.length,t:t,q:q,upiN:u,upiA:ua,cn:cn,ct:ct,sig:[rows.length,t,q,ua,cn,ct,sm].join('|'),o:rows}}
+function dySync(force){
+  if(!dySt.loaded||dySt.busy||!KB.saveDoc||!KB.delDoc||(dySt.fail>=3&&!force))return Promise.resolve(0);
+  if(!force&&Date.now()-dySt.last<4000){clearTimeout(dySt.t);dySt.t=setTimeout(function(){try{dySync()}catch(e){}},4200);return Promise.resolve(0)}
+  var today=dayAgo(0),days={},w=dyWin(),jobs=[];
+  allOrders.forEach(function(o){days[istDay(ms(o))]=1});
+  Object.keys(days).sort().forEach(function(d){
+    if(d>=today||!dyComplete(d))return;
+    var rec=dyBuild(d),have=DY[d];
+    if(rec){if(!have||have.sig!==rec.sig)jobs.push(['save',d,rec])}
+    else if(have&&w.arch[d])jobs.push(['del',d])});
+  jobs=jobs.slice(0,15);
+  if(!jobs.length){dySt.last=Date.now();return Promise.resolve(0)}
+  dySt.busy=true;var done=0;
+  return jobs.reduce(function(p,j){return p.then(function(){return (j[0]==='save'?KB.saveDoc('daily',j[1],j[2]):KB.delDoc('daily',j[1])).then(function(){done++})})},Promise.resolve())
+    .then(function(){dySt.saved+=done;dySt.fail=0})
+    .catch(function(e){dySt.fail++;console.warn('daily summary not saved',e&&e.code)})
+    .then(function(){dySt.busy=false;dySt.last=Date.now();return done})}
 function sumT(l){return l.reduce(function(a,o){return a+(+o.tot||0)},0)}
 function wasteOn(day){return OPS.d.wastage.filter(function(w){return w.day===day})}
 function sumW(l){return l.reduce(function(a,w){return a+(+w.cost||0)},0)}
@@ -1251,8 +1283,20 @@ function vData(){
     if(DH.delOpen){var canDel=DH.backed&&String(DH.delConf).trim().toLowerCase()==='delete';
       h+='<div class="dhsum" style="margin-top:10px">This permanently removes <b>'+arch.length+'</b> cleared order'+(arch.length===1?'':'s')+' from the database. It cannot be undone. '+(DH.backed?'Your backup was downloaded in this session.':'Download the backup (step 1) first. This button stays off until you do.')+'</div>'+
        '<div class="dhg">'+fld('dh_delconf','Type DELETE to confirm',DH.delConf,'text','maxlength="10" autocapitalize="characters" spellcheck="false"')+'<div style="display:flex;align-items:flex-end"><button type="button" class="btn bad fill" id="dh_del" data-o="dhDel" style="width:100%"'+(canDel?'':' disabled')+'>Delete '+arch.length+' for good</button></div></div>'}}
-  h+='</div><div class="obox"><h3>How your data is kept</h3><p class="hint" style="margin:0">Each order is saved once and never edited after it is finished. Reports are worked out from the saved orders, so they always match. Cleared orders stay saved but are left out of every screen. Messages work the same way.</p></div></div>';
+  var dk=Object.keys(DY).filter(function(d){return (+DY[d].n||0)>0}).sort(),dsum=0;dk.forEach(function(d){dsum+=+DY[d].t||0});
+  h+='</div><div class="obox"><h3>4. Daily summaries (kept forever)</h3><p class="hint">When a day ends (India time), the app saves one small summary for it: orders, sales, UPI and counter money, plates and the items sold. It has no customer names or phone numbers. Sales and Report use these summaries when old orders are no longer loaded, so your history stays complete.</p>'+
+    '<div class="dhsum">'+(dk.length?'<b>'+dk.length+'</b> finished day'+(dk.length===1?'':'s')+' saved, from <b>'+dmy(dk[0]).replace(/ \d{4}$/,'')+'</b> to <b>'+dmy(dk[dk.length-1]).replace(/ \d{4}$/,'')+'</b> ('+inr(dsum)+' of sales).':'No finished day saved yet. The first summary is saved after the first full day of orders.')+'</div>'+
+    (dySt.fail>=3?'<div class="warnbox" style="margin-top:10px">Summaries could not be saved. Check your internet, then press Save summaries now.</div>':'')+
+    '<div class="acts" style="margin-top:12px"><button type="button" class="btn sm quick" data-o="dySave">Save summaries now</button><button type="button" class="btn ok fill" data-o="dyXl">Download daily totals (Excel)</button></div></div>';
+  h+='<div class="obox"><h3>How your data is kept</h3><p class="hint" style="margin:0">Each order is saved once and never edited after it is finished. Every finished day is also saved as a daily summary, and summaries stay even when old orders are no longer loaded. Cleared test orders stay saved but are left out of every screen and every summary. Messages work the same way.</p></div></div>';
   return h}
+function dyBook(){var ix=dyIxAll(),days=Object.keys(ix).filter(function(d){return ix[d].length}).sort(),rows=[],items=[],tn=0,tt=0,tq=0;
+  days.forEach(function(d){var l=ix[d],t=sumT(l),u=0,ua=0,q=0,im={};
+    l.forEach(function(o){var a=+o.tot||0;if(o.pay==='upi'){u++;ua+=a}(o.lines||[]).forEach(function(x){q+=+x.q||0;var m=im[x.n]||(im[x.n]={q:0,a:0});m.q+=+x.q||0;m.a+=+x.a||0})});
+    rows.push([d,wd(d),l.length,t,r2(t/l.length),u,ua,l.length-u,t-ua,q,l[0]._hist?'Saved summary':'Orders']);tn+=l.length;tt+=t;tq+=q;
+    Object.keys(im).sort().forEach(function(k){items.push([d,k,im[k].q,im[k].a])})});
+  return [{n:'Daily totals',h:['Day','Weekday','Orders','Sales (₹)','Average order (₹)','UPI orders','UPI (₹)','Counter orders','Counter (₹)','Plates','From'],w:[12,10,9,13,16,11,11,14,13,9,16],t:['s','s','i','r','r','i','r','i','r','i','s'],rows:rows,foot:['Total','',tn,tt,tn?r2(tt/tn):0,'','','','',tq,'']},
+    {n:'Items by day',h:['Day','Item','Plates','Amount (₹)'],w:[12,34,9,14],t:['s','s','i','r'],rows:items}]}
 function dhDone(msg,err){DH.busy=false;DH.ok=err?'':msg;DH.err=err||'';DH.conf='';DH.delConf='';OPS.dirty=false;OPS.repaint()}
 function DH_act(a,el){
   switch(a){
@@ -1271,6 +1315,8 @@ function DH_act(a,el){
      el.disabled=true;
      Promise.all([oi.length?KB.archiveDocs('orders',oi,{archived:false,restoredAt:Date.now()}):0,mi.length?KB.archiveDocs('messages',mi,{archived:false,restoredAt:Date.now()}):0]).then(function(){dhDone(oi.length+' order'+(oi.length===1?'':'s')+' brought back into your reports.')}).catch(function(){dhDone('','Could not bring them back. Check your internet and try again.')});
      return true}
+   case 'dySave':{if(dySt.busy)return true;el.disabled=true;dySync(true).then(function(n){DH.ok=dySt.fail?'':(n?n+' day'+(n===1?'':'s')+' saved.':'Every finished day is already saved.');DH.err=dySt.fail?'Could not save the summaries. Check your internet and try again.':'';OPS.dirty=false;OPS.repaint()});return true}
+   case 'dyXl':try{oxlsx('swastha-daily-totals-'+dayAgo(0)+'.xlsx',dyBook());DH.ok='Daily totals downloaded.';DH.err=''}catch(e){DH.err='Could not make the file. Try again.'}return 'r';
    case 'dhDelOpen':DH.delOpen=!DH.delOpen;DH.delConf='';return 'r';
    case 'dhDel':{
      if(DH.busy||!DH.backed||String(DH.delConf).trim().toLowerCase()!=='delete')return 'r';
@@ -1762,7 +1808,7 @@ function k6Dm(d){return dmy(d).replace(/ \d{4}$/,'')}
 function k6Dl(d){return wd(d)+' '+k6Dm(d)}
 function k6Hr(h){return ((h%12)||12)+(h<12?' am':' pm')}
 function k6Nice(m){var p=Math.pow(10,Math.floor(Math.log(m)/Math.LN10)),c=[1,1.2,1.6,2,2.4,3,4,6,8,10];for(var i=0;i<c.length;i++)if(c[i]*p>=m)return c[i]*p;return 10*p}
-function k6Ix(){var m={};orders.forEach(function(o){if(!sold(o))return;var d=istDay(ms(o));(m[d]||(m[d]=[])).push(o)});K6.ix=m}
+function k6Ix(){K6.ix=dyIxAll()}
 function k6L(days){var r=[];days.forEach(function(d){var l=K6.ix[d];if(l)for(var i=0;i<l.length;i++)r.push(l[i])});return r}
 function k6Ag(days){
   var n=0,t=0,u=0,ua=0,q=0,items={},hrs={};
@@ -2571,6 +2617,7 @@ function onOrders(list,fromCache){
   if(fresh){beep();try{if(window.k14Pop)k14Pop()}catch(e){}mcol='todo';if(view!=='live')view='live'}
   render();
   $('#dot').className='dot on';$('#connT').textContent=fromCache?'Offline, saved orders':'Live';
+  if(!fromCache){try{dySync()}catch(e){}}
 }
 function start(){
   if(unsub)return;seen=null;
